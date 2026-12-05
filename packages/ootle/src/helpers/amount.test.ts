@@ -8,6 +8,7 @@
 // `toJSON()` views of stealth statements.
 
 import { describe, expect, it } from "vitest";
+import { InvalidArgumentError } from "../errors";
 import { microTariLiteral, microTariString } from "./amount";
 import { amountLiteral } from "./cbor-literal";
 
@@ -52,5 +53,10 @@ describe("microTariString", () => {
 
   it("throws on an amount overflowing u128", () => {
     expect(() => microTariString(2n ** 128n)).toThrow(/microTariString: amount overflows u128/);
+  });
+
+  it("throws InvalidArgumentError (not TypeError) when passed a non-bigint value", () => {
+    expect(() => microTariString(100 as unknown as bigint)).toThrow(InvalidArgumentError);
+    expect(() => microTariString("100" as unknown as bigint)).toThrow(InvalidArgumentError);
   });
 });

@@ -27,7 +27,24 @@ import type {
   StealthTransferStatement as StealthTransferStatementWire,
   WorkspaceOffsetId,
 } from "@tari-project/ootle-ts-bindings";
+import { InvalidArgumentError } from "../errors";
 import type { StealthTransferStatement } from "./statements";
+
+const RESOURCE_ADDRESS_HEX_LEN = 64;
+const HEX_64_RE = /^[0-9a-fA-F]{64}$/;
+
+function normaliseResourceAddress(resourceAddress: ResourceAddress): ResourceAddress {
+  if (typeof resourceAddress !== "string") {
+    throw new InvalidArgumentError("stealthTransferInstruction: resourceAddress must be a string");
+  }
+  const hex = resourceAddress.startsWith("resource_") ? resourceAddress.slice("resource_".length) : resourceAddress;
+  if (hex.length !== RESOURCE_ADDRESS_HEX_LEN || !HEX_64_RE.test(hex)) {
+    throw new InvalidArgumentError(
+      `stealthTransferInstruction: resourceAddress must be 64 hex chars (with or without 'resource_' prefix), got ${JSON.stringify(resourceAddress)}`,
+    );
+  }
+  return `resource_${hex.toLowerCase()}`;
+}
 
 /**
  * Marker key carrying a pre-encoded, byte-exact JSON fragment that must be spliced
@@ -55,7 +72,7 @@ export interface StealthTransferInstructionInit {
    * Workspace var name of the revealed-input bucket (from the `withdraw` + `saveVar`), or
    * `null`/omitted for a stealth-input-only transfer.
    */
-  revealedInputBucket: string | null;
+  revealedInputBucket?: string | null;
   /** The transfer statement (may be incomplete — `balanceProof` undefined — at build time). */
   statement: StealthTransferStatement;
 }
@@ -76,10 +93,19 @@ export function stealthTransferInstruction(
   init: StealthTransferInstructionInit,
   resolveBucket: (name: string) => WorkspaceOffsetId,
 ): Instruction {
-  const revealedInputBucket = init.revealedInputBucket === null ? null : resolveBucket(init.revealedInputBucket);
+  const resourceAddress = normaliseResourceAddress(init.resourceAddress);
+  let revealedInputBucket: WorkspaceOffsetId | null = null;
+  if (init.revealedInputBucket !== null && init.revealedInputBucket !== undefined) {
+    if (typeof init.revealedInputBucket !== "string" || init.revealedInputBucket.trim().length === 0) {
+      throw new InvalidArgumentError(
+        "stealthTransferInstruction: revealedInputBucket must be a non-empty string or null",
+      );
+    }
+    revealedInputBucket = resolveBucket(init.revealedInputBucket);
+  }
   return {
     StealthTransfer: {
-      resource_address_ref: { Address: init.resourceAddress },
+      resource_address_ref: { Address: resourceAddress },
       statement: statementAsWire(init.statement),
       revealed_input_bucket: revealedInputBucket,
     },
@@ -113,5 +139,9 @@ export type StealthTransferInstruction = Extract<Instruction, { StealthTransfer:
  * authorizer to locate the single stealth instruction it must patch.
  */
 export function isStealthTransferInstruction(instruction: Instruction): instruction is StealthTransferInstruction {
-  return typeof instruction === "object" && instruction !== null && "StealthTransfer" in instruction;
+  if (typeof instruction !== "object" || instruction === null || !("StealthTransfer" in instruction)) {
+    return false;
+  }
+  const inner = (instruction as { StealthTransfer?: unknown }).StealthTransfer;
+  return typeof inner === "object" && inner !== null;
 }

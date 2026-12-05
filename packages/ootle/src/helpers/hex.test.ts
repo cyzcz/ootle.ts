@@ -7,6 +7,7 @@
 // silently break signature verification.
 
 import { describe, expect, it } from "vitest";
+import { InvalidArgumentError } from "../errors";
 import { fromHexStr, toHexStr } from "./hex";
 
 describe("toHexStr", () => {
@@ -20,6 +21,11 @@ describe("toHexStr", () => {
 
   it("emits lowercase hex digits even for high-bit bytes", () => {
     expect(toHexStr(new Uint8Array([0xab, 0xcd, 0xef]))).toBe("abcdef");
+  });
+
+  it("rejects non-Uint8Array inputs instead of silently coercing strings or wide typed arrays", () => {
+    expect(() => toHexStr("abcd" as unknown as Uint8Array)).toThrow(InvalidArgumentError);
+    expect(() => toHexStr(new Uint16Array([0x1234]) as unknown as Uint8Array)).toThrow(InvalidArgumentError);
   });
 });
 
@@ -38,6 +44,11 @@ describe("fromHexStr", () => {
 
   it("throws on odd-length input", () => {
     expect(() => fromHexStr("abc")).toThrow(/even length/);
+  });
+
+  it("rejects non-string inputs with InvalidArgumentError", () => {
+    expect(() => fromHexStr(null as unknown as string)).toThrow(InvalidArgumentError);
+    expect(() => fromHexStr(1234 as unknown as string)).toThrow(InvalidArgumentError);
   });
 });
 

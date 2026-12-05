@@ -15,7 +15,7 @@
 import { describe, expect, it } from "vitest";
 import { generateKeypair } from "@tari-project/ootle-wasm";
 import { OotleWallet } from "./wallet";
-import { DefaultSignerNotSetError, KeyProviderNotFoundError, SignerError } from "./errors";
+import { DefaultSignerNotSetError, InvalidArgumentError, KeyProviderNotFoundError, SignerError } from "./errors";
 import type { Signer } from "./signer";
 import { TEST_ACCOUNT_ADDRESS } from "./test/fixtures";
 import { FixedKeySigner, InlineEphemeralSigner } from "./test/fake-signer";
@@ -170,5 +170,90 @@ describe("OotleWallet", () => {
         authorizers: [],
       }),
     ).rejects.toThrow(SignerError);
+  });
+
+  it("rejects empty, whitespace, padded, or non-Signer inputs in registerKeyProvider", () => {
+    const aliceKp = realKeypair();
+    const alice = new FixedKeySigner(aliceKp.secret, aliceKp.public);
+    const wallet = new OotleWallet();
+
+    expect(() => wallet.registerKeyProvider("", alice)).toThrow(InvalidArgumentError);
+    expect(() => wallet.registerKeyProvider("   ", alice)).toThrow(InvalidArgumentError);
+    expect(() => wallet.registerKeyProvider(` ${ALICE_ADDRESS} `, alice)).toThrow(InvalidArgumentError);
+    expect(() => wallet.registerKeyProvider(ALICE_ADDRESS, null as unknown as Signer)).toThrow(InvalidArgumentError);
+  });
+
+  it("validates 32-byte key boundaries and snapshots providers in authorizeTransactionAll", async () => {
+    const aliceKp = realKeypair();
+    const bobKp = realKeypair();
+    let walletRef: OotleWallet | null = null;
+
+    const slowAlice: Signer = {
+      getAddress: async () => ALICE_ADDRESS,
+      getPublicKey: async () => {
+        // Concurrent registration while authorizers are being collected must not
+        // sneak an uncollected signer into the same authorizeTransactionAll batch.
+        walletRef?.registerKeyProvider(BOB_ADDRESS, new FixedKeySigner(bobKp.secret, bobKp.public));
+        return aliceKp.public;
+      },
+      signTransaction: async (_tx, _sealPk, authorizers) => [
+        { public_key: toHexStr(authorizers[0]), signature: "ab".repeat(64) },
+      ],
+    };
+
+    const wallet = new OotleWallet().registerKeyProvider(ALICE_ADDRESS, slowAlice).setDefaultSigner(ALICE_ADDRESS);
+    walletRef = wallet;
+
+    const auths = await wallet.authorizeTransactionAll(trivialUnsignedTx(), SEAL_PK);
+    expect(auths).toHaveLength(1);
+    expect(auths[0].signerAddress).toBe(ALICE_ADDRESS);
+
+    // Malformed sealPublicKey / authorizer / stealth key lengths fail at the wallet boundary.
+    await expect(wallet.signTransaction(trivialUnsignedTx(), new Uint8Array(31), [aliceKp.public])).rejects.toThrow(
+      InvalidArgumentError,
+    );
+    await expect(wallet.signTransaction(trivialUnsignedTx(), SEAL_PK, [new Uint8Array(31)])).rejects.toThrow(
+      InvalidArgumentError,
+    );
+    await expect(new OotleWallet().authorizeTransactionAll(trivialUnsignedTx(), new Uint8Array(31))).rejects.toThrow(
+      InvalidArgumentError,
+    );
+
+    const badStealthSigner: Signer = {
+      getAddress: async () => ALICE_ADDRESS,
+      getPublicKey: async () => aliceKp.public,
+      signTransaction: async () => [],
+      getViewSecret: async () => new Uint8Array(31),
+      addStealthSignature: async () => ({ public_key: "ab".repeat(32), signature: "cd".repeat(64) }),
+    };
+    const stealthWallet = new OotleWallet()
+      .registerKeyProvider(ALICE_ADDRESS, badStealthSigner)
+      .setDefaultSigner(ALICE_ADDRESS);
+    await expect(stealthWallet.getViewSecret()).rejects.toThrow(InvalidArgumentError);
+    await expect(
+      stealthWallet.addStealthSignature("{}", new Uint8Array(31), SEAL_PK, {
+        crypto: { stealthDhSecret: async () => new Uint8Array(32) },
+        viewSecret: new Uint8Array(32),
+        authorizers: [],
+      }),
+    ).rejects.toThrow(InvalidArgumentError);
+  });
+
+  it("returns defensive copies of publicKey and viewSecret", async () => {
+    const secretBuf = new Uint8Array(32).fill(0x77);
+    const pubBuf = new Uint8Array(32).fill(0x88);
+    const signer: Signer = {
+      getAddress: async () => ALICE_ADDRESS,
+      getPublicKey: async () => pubBuf,
+      signTransaction: async () => [],
+      getViewSecret: async () => secretBuf,
+    };
+    const wallet = new OotleWallet().registerKeyProvider(ALICE_ADDRESS, signer).setDefaultSigner(ALICE_ADDRESS);
+    const pk = await wallet.getPublicKey();
+    const vs = await wallet.getViewSecret();
+    pk[0] = 0;
+    vs[0] = 0;
+    expect(pubBuf[0]).toBe(0x88);
+    expect(secretBuf[0]).toBe(0x77);
   });
 });

@@ -142,6 +142,17 @@ describe("assertUnreachable", () => {
     expect(() => assertUnreachable("oops" as never)).toThrow(InvalidArgumentError);
     expect(() => assertUnreachable("oops" as never, "while-narrowing")).toThrow(/while-narrowing.*"oops"/);
   });
+
+  it("throws InvalidArgumentError (not TypeError) when the offending value contains BigInt or circular references", () => {
+    expect(() => assertUnreachable({ kind: "mystery", amount: 500n } as never, "amount-branch")).toThrow(
+      InvalidArgumentError,
+    );
+    expect(() => assertUnreachable(42n as never)).toThrow(InvalidArgumentError);
+
+    const circular: Record<string, unknown> = { tag: "loop" };
+    circular.self = circular;
+    expect(() => assertUnreachable(circular as never, "cycle")).toThrow(InvalidArgumentError);
+  });
 });
 
 describe("OotleError.errorName", () => {

@@ -161,6 +161,37 @@ export class OperationCancelledError extends OotleError {
   static override readonly errorName = "OperationCancelledError";
 }
 
+function formatUnreachableValue(value: unknown): string {
+  if (typeof value === "bigint") {
+    return `${value}n`;
+  }
+  const seen = new WeakSet<object>();
+  try {
+    const serialized = JSON.stringify(value, (_key, inner: unknown) => {
+      if (typeof inner === "bigint") {
+        return `${inner}n`;
+      }
+      if (typeof inner === "object" && inner !== null) {
+        if (seen.has(inner)) {
+          return "[Circular]";
+        }
+        seen.add(inner);
+      }
+      return inner;
+    });
+    if (serialized !== undefined) {
+      return serialized;
+    }
+  } catch {
+    // Fall back to String coercion below if custom toJSON throws.
+  }
+  try {
+    return String(value);
+  } catch {
+    return "[Unserializable]";
+  }
+}
+
 /**
  * Standard TypeScript exhaustiveness helper. Use at the bottom of a `switch` over
  * a discriminated union (or any branch the type system has narrowed to `never`)
@@ -168,5 +199,5 @@ export class OperationCancelledError extends OotleError {
  * an unhandled value sneaks past the type checker.
  */
 export function assertUnreachable(x: never, hint?: string): never {
-  throw new InvalidArgumentError(`assertUnreachable${hint ? ` (${hint})` : ""}: ${JSON.stringify(x)}`);
+  throw new InvalidArgumentError(`assertUnreachable${hint ? ` (${hint})` : ""}: ${formatUnreachableValue(x)}`);
 }

@@ -4,7 +4,37 @@
 import type { TransactionSignature, UnsignedTransactionV1 } from "@tari-project/ootle-ts-bindings";
 import type { Signer, SignerStealthCrypto } from "./signer";
 import { collectAuthorizers } from "./transaction";
-import { DefaultSignerNotSetError, KeyProviderNotFoundError, SignerError } from "./errors";
+import { assertByteLength } from "./helpers/bytes";
+import { DefaultSignerNotSetError, InvalidArgumentError, KeyProviderNotFoundError, SignerError } from "./errors";
+
+const KEY_BYTE_LENGTH = 32;
+
+function assertValidSignerAddress(address: string, context: string): void {
+  if (typeof address !== "string" || address.trim().length === 0 || address !== address.trim()) {
+    throw new InvalidArgumentError(`${context}: address must be a non-empty string without leading/trailing spaces`);
+  }
+}
+
+function assertSignerShape(provider: Signer): void {
+  if (
+    typeof provider !== "object" ||
+    provider === null ||
+    typeof provider.getAddress !== "function" ||
+    typeof provider.getPublicKey !== "function" ||
+    typeof provider.signTransaction !== "function"
+  ) {
+    throw new InvalidArgumentError("OotleWallet.registerKeyProvider: provider must implement Signer");
+  }
+}
+
+function assertAuthorizerKeys(authorizers: Uint8Array[], context: string): void {
+  if (!Array.isArray(authorizers)) {
+    throw new InvalidArgumentError(`${context}: authorizers must be an array of 32-byte keys`);
+  }
+  for (const [i, key] of authorizers.entries()) {
+    assertByteLength(key, KEY_BYTE_LENGTH, `${context} authorizers[${i}]`);
+  }
+}
 
 /**
  * The result of authorizing a transaction: a set of signatures from one signer.
@@ -43,8 +73,12 @@ export class OotleWallet implements Signer {
    *
    * Stealth capabilities (`getViewSecret`/`addStealthSignature`) are optional methods on
    * `Signer` (see {@link Signer}); the stealth spend authorizer uses them when present.
+   *
+   * @throws {InvalidArgumentError} when `address` is empty/whitespace-padded or `provider` is invalid.
    */
   public registerKeyProvider(address: string, provider: Signer): this {
+    assertValidSignerAddress(address, "OotleWallet.registerKeyProvider");
+    assertSignerShape(provider);
     this.keyProviders.set(address, provider);
     return this;
   }
@@ -67,7 +101,7 @@ export class OotleWallet implements Signer {
    * @throws {DefaultSignerNotSetError} when no default signer is configured.
    */
   public async getAddress(): Promise<string> {
-    if (!this.defaultSignerAddress) {
+    if (this.defaultSignerAddress === null) {
       throw new DefaultSignerNotSetError("No default signer address set. Call setDefaultSigner() first.");
     }
     return Promise.resolve(this.defaultSignerAddress);
@@ -76,9 +110,11 @@ export class OotleWallet implements Signer {
   /**
    * @throws {DefaultSignerNotSetError} when no default signer is configured.
    * @throws {KeyProviderNotFoundError} when the default address has no registered provider.
+   * @throws {InvalidArgumentError} when the underlying signer returns a non-32-byte key.
    */
   public async getPublicKey(): Promise<Uint8Array> {
-    return this.getSignerOrThrow().getPublicKey();
+    const publicKey = await this.getSignerOrThrow().getPublicKey();
+    return new Uint8Array(assertByteLength(publicKey, KEY_BYTE_LENGTH, "OotleWallet.getPublicKey"));
   }
 
   /**
@@ -86,13 +122,17 @@ export class OotleWallet implements Signer {
    *
    * @throws {DefaultSignerNotSetError} when no default signer is configured.
    * @throws {KeyProviderNotFoundError} when the default address has no registered provider.
+   * @throws {InvalidArgumentError} when `sealPublicKey` or any entry in `authorizers` is not 32 bytes.
    */
   public async signTransaction(
     unsignedTx: UnsignedTransactionV1,
     sealPublicKey: Uint8Array,
     authorizers: Uint8Array[],
   ): Promise<TransactionSignature[]> {
-    return this.getSignerOrThrow().signTransaction(unsignedTx, sealPublicKey, authorizers);
+    const signer = this.getSignerOrThrow();
+    assertByteLength(sealPublicKey, KEY_BYTE_LENGTH, "OotleWallet.signTransaction sealPublicKey");
+    assertAuthorizerKeys(authorizers, "OotleWallet.signTransaction");
+    return signer.signTransaction(unsignedTx, sealPublicKey, authorizers);
   }
 
   /**
@@ -111,13 +151,15 @@ export class OotleWallet implements Signer {
    * @throws {DefaultSignerNotSetError} when no default signer is configured.
    * @throws {KeyProviderNotFoundError} when the default address has no registered provider.
    * @throws {SignerError} when the default signer does not implement `getViewSecret`.
+   * @throws {InvalidArgumentError} when the returned view secret is not 32 bytes.
    */
   public async getViewSecret(): Promise<Uint8Array> {
     const signer = this.getSignerOrThrow();
-    if (signer.getViewSecret === undefined) {
+    if (typeof signer.getViewSecret !== "function") {
       throw new SignerError(`Default signer (${this.defaultSignerAddress}) does not expose a view secret.`);
     }
-    return signer.getViewSecret();
+    const viewSecret = await signer.getViewSecret();
+    return new Uint8Array(assertByteLength(viewSecret, KEY_BYTE_LENGTH, "OotleWallet.getViewSecret"));
   }
 
   /**
@@ -126,6 +168,7 @@ export class OotleWallet implements Signer {
    * @throws {DefaultSignerNotSetError} when no default signer is configured.
    * @throws {KeyProviderNotFoundError} when the default address has no registered provider.
    * @throws {SignerError} when the default signer does not implement `addStealthSignature`.
+   * @throws {InvalidArgumentError} when `publicNonce`, `sealPublicKey`, `ctx.viewSecret`, or an authorizer key is not 32 bytes.
    */
   public async addStealthSignature(
     unsignedJson: string,
@@ -134,11 +177,15 @@ export class OotleWallet implements Signer {
     ctx: { crypto: SignerStealthCrypto; viewSecret: Uint8Array; authorizers: Uint8Array[] },
   ): Promise<TransactionSignature> {
     const signer = this.getSignerOrThrow();
-    if (signer.addStealthSignature === undefined) {
+    if (typeof signer.addStealthSignature !== "function") {
       throw new SignerError(
         `Default signer (${this.defaultSignerAddress}) cannot produce one-time stealth signatures.`,
       );
     }
+    assertByteLength(publicNonce, KEY_BYTE_LENGTH, "OotleWallet.addStealthSignature publicNonce");
+    assertByteLength(sealPublicKey, KEY_BYTE_LENGTH, "OotleWallet.addStealthSignature sealPublicKey");
+    assertByteLength(ctx.viewSecret, KEY_BYTE_LENGTH, "OotleWallet.addStealthSignature viewSecret");
+    assertAuthorizerKeys(ctx.authorizers, "OotleWallet.addStealthSignature");
     return signer.addStealthSignature(unsignedJson, publicNonce, sealPublicKey, ctx);
   }
 
@@ -149,6 +196,7 @@ export class OotleWallet implements Signer {
    * `authorizers` is the transaction's full authorizer set, this signer's keys among them.
    *
    * @throws {KeyProviderNotFoundError} when no provider is registered for `signerAddress`.
+   * @throws {InvalidArgumentError} when `sealPublicKey` or any entry in `authorizers` is not 32 bytes.
    */
   public async authorizeTransaction(
     signerAddress: string,
@@ -157,6 +205,8 @@ export class OotleWallet implements Signer {
     authorizers: Uint8Array[],
   ): Promise<TransactionAuthorization> {
     const provider = this.requireKeyProvider(signerAddress, "explicit");
+    assertByteLength(sealPublicKey, KEY_BYTE_LENGTH, "OotleWallet.authorizeTransaction sealPublicKey");
+    assertAuthorizerKeys(authorizers, "OotleWallet.authorizeTransaction");
     const signatures = await provider.signTransaction(unsignedTx, sealPublicKey, authorizers);
     return { signerAddress, signatures };
   }
@@ -167,15 +217,28 @@ export class OotleWallet implements Signer {
    *
    * `authorizers` defaults to the keys of every registered provider; pass the full set when the
    * transaction has authorizers outside this wallet.
+   *
+   * @throws {InvalidArgumentError} when `sealPublicKey` or any entry in `authorizers` is not 32 bytes.
    */
   public async authorizeTransactionAll(
     unsignedTx: UnsignedTransactionV1,
     sealPublicKey: Uint8Array,
     authorizers?: Uint8Array[],
   ): Promise<TransactionAuthorization[]> {
-    const set = authorizers ?? (await collectAuthorizers([...this.keyProviders.values()]));
+    assertByteLength(sealPublicKey, KEY_BYTE_LENGTH, "OotleWallet.authorizeTransactionAll sealPublicKey");
+    if (authorizers !== undefined) {
+      assertAuthorizerKeys(authorizers, "OotleWallet.authorizeTransactionAll");
+    }
+    const entries = [...this.keyProviders.entries()];
+    if (entries.length === 0) {
+      return [];
+    }
+    const set = authorizers ?? (await collectAuthorizers(entries.map(([, provider]) => provider)));
     return Promise.all(
-      [...this.keyProviders.keys()].map((addr) => this.authorizeTransaction(addr, unsignedTx, sealPublicKey, set)),
+      entries.map(async ([signerAddress, provider]) => ({
+        signerAddress,
+        signatures: await provider.signTransaction(unsignedTx, sealPublicKey, set),
+      })),
     );
   }
 
@@ -194,7 +257,7 @@ export class OotleWallet implements Signer {
   }
 
   private getSignerOrThrow(): Signer {
-    if (!this.defaultSignerAddress) {
+    if (this.defaultSignerAddress === null) {
       throw new DefaultSignerNotSetError("No default signer address set. Call setDefaultSigner() first.");
     }
     return this.requireKeyProvider(this.defaultSignerAddress, "default");

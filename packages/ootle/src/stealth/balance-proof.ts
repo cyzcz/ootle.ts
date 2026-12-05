@@ -10,8 +10,21 @@
 
 import type { StealthCryptoProvider } from "./crypto-provider";
 import type { Mask } from "./primitives";
-import { CryptoBridgeError } from "../errors";
+import { CryptoBridgeError, InvalidArgumentError } from "../errors";
 import type { BalanceProofSignature, StealthInputsStatement, StealthOutputsStatement } from "./statements";
+
+function assertJsonObjectFragment(fragment: string, label: string): string {
+  if (typeof fragment !== "string") {
+    throw new InvalidArgumentError(`statementJsonFor: ${label} must be a JSON object string`);
+  }
+  const trimmed = fragment.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    throw new InvalidArgumentError(
+      `statementJsonFor: ${label} fragment is not a JSON object (got: ${fragment.slice(0, 60)})`,
+    );
+  }
+  return fragment;
+}
 
 /**
  * The canonical wire JSON the WASM signer hashes for a statement.
@@ -22,22 +35,32 @@ import type { BalanceProofSignature, StealthInputsStatement, StealthOutputsState
  *   was attached. **Throws** if a non-empty inputs statement has no WASM `statementJson`
  *   — those bytes must come from WASM, never be re-derived (silent signature mismatch).
  * - **outputs**: the WASM-produced `statement_json`, carried verbatim.
+ *
+ * @throws {CryptoBridgeError} when a confidential-inputs statement is missing its WASM `statementJson`.
+ * @throws {InvalidArgumentError} when `statement` or its carried `statementJson` is not a JSON object.
  */
 export function statementJsonFor(statement: StealthInputsStatement | StealthOutputsStatement): string {
+  if (typeof statement !== "object" || statement === null) {
+    throw new InvalidArgumentError(
+      "statementJsonFor: statement must be a StealthInputsStatement or StealthOutputsStatement",
+    );
+  }
   if (isOutputsStatement(statement)) {
-    // Already the WASM-produced canonical string; carry verbatim.
-    return statement.statementJson;
+    // Already the WASM-produced canonical string; carry verbatim after verifying object shape.
+    return assertJsonObjectFragment(statement.statementJson, "outputs_statement");
   }
-  if (statement.statementJson !== undefined) {
-    return statement.statementJson;
+  if (!Array.isArray(statement.inputs)) {
+    throw new InvalidArgumentError("statementJsonFor: inputs statement must carry an inputs array");
   }
-  // Revealed-only / test path: no confidential inputs, so there is no WASM string. A
-  // non-empty inputs statement MUST carry the WASM bytes — refuse to re-derive them.
-  if (statement.inputs.length > 0) {
+  // A non-empty inputs statement MUST carry non-blank WASM bytes — refuse to re-derive them.
+  if (statement.inputs.length > 0 && (statement.statementJson === undefined || statement.statementJson.trim() === "")) {
     throw new CryptoBridgeError(
       "inputs statement has confidential inputs but no WASM statementJson — call buildInputsStatement first",
       { context: "statementJsonFor" },
     );
+  }
+  if (statement.statementJson !== undefined) {
+    return assertJsonObjectFragment(statement.statementJson, "inputs_statement");
   }
   return JSON.stringify(statement.toJSON());
 }

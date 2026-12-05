@@ -25,9 +25,12 @@ export function microTariLiteral(amount: bigint): InstructionArg {
  * statements). **Not** the BOR-CBOR `Literal` form — use {@link microTariLiteral}
  * / {@link amountLiteral} for instruction arguments.
  *
- * @throws {InvalidArgumentError} if `amount` is negative or overflows u128.
+ * @throws {InvalidArgumentError} if `amount` is not a `bigint`, is negative, or overflows u128.
  */
 export function microTariString(amount: bigint): string {
+  if (typeof amount !== "bigint") {
+    throw new InvalidArgumentError(`microTariString: amount must be a bigint, got ${typeof amount}`);
+  }
   if (amount < 0n) {
     throw new InvalidArgumentError(`microTariString: amount must be non-negative, got ${amount}`);
   }

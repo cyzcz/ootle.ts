@@ -21,14 +21,19 @@ import {
   hashUnsignedTransaction,
   ootlePublicKeyFromSecretKey,
 } from "@tari-project/ootle-wasm";
-import type { UnsignedTransactionV1 } from "@tari-project/ootle-ts-bindings";
+import type { Instruction, UnsignedTransactionV1 } from "@tari-project/ootle-ts-bindings";
+import { CryptoBridgeError, InvalidArgumentError } from "../errors";
 import { Network } from "../network";
 import { WasmStealthCrypto } from "./wasm-crypto";
-import { createOutput } from "./primitives";
-import { Mask } from "./primitives";
-import { StealthTransferStatement } from "./statements";
-import { signBalanceProof } from "./balance-proof";
-import { statementAsWire } from "./instruction";
+import { createOutput, Mask } from "./primitives";
+import { StealthInput, StealthInputsStatement, StealthOutputsStatement, StealthTransferStatement } from "./statements";
+import { signBalanceProof, statementJsonFor } from "./balance-proof";
+import {
+  isStealthTransferInstruction,
+  statementAsWire,
+  stealthTransferInstruction,
+  type StealthTransferInstructionInit,
+} from "./instruction";
 import { serializeUnsignedTx } from "../transaction";
 
 const RESOURCE = "resource_" + "a".repeat(64);
@@ -103,5 +108,51 @@ describe("stealth instruction statement encoding (real WASM)", () => {
     // Embed the compact JSON STRING directly (the legacy stub's shape) — must throw.
     const tx = txWithStatement(statement.toCompactJson());
     expect(() => hashUnsignedTransaction(serializeUnsignedTx(tx), kp.public_key, kp.public_key)).toThrow();
+  });
+
+  it("stealthTransferInstruction handles omitted bucket, normalises resource addresses, and rejects invalid inputs", async () => {
+    const statement = await realStatement();
+    const omittedBucket = stealthTransferInstruction(
+      {
+        resourceAddress: "A".repeat(64),
+        statement,
+      } as unknown as StealthTransferInstructionInit,
+      () => {
+        throw new Error("resolveBucket must not run when revealedInputBucket is omitted");
+      },
+    );
+    expect(isStealthTransferInstruction(omittedBucket)).toBe(true);
+    if (!isStealthTransferInstruction(omittedBucket)) throw new Error("expected StealthTransfer");
+    expect(omittedBucket.StealthTransfer.revealed_input_bucket).toBeNull();
+    expect(omittedBucket.StealthTransfer.resource_address_ref).toEqual({
+      Address: `resource_${"a".repeat(64)}`,
+    });
+
+    expect(() =>
+      stealthTransferInstruction({ resourceAddress: "resource_bad", revealedInputBucket: null, statement }, () => ({
+        id: 0,
+        offset: null,
+      })),
+    ).toThrow(InvalidArgumentError);
+    expect(() =>
+      stealthTransferInstruction({ resourceAddress: RESOURCE, revealedInputBucket: "   ", statement }, () => ({
+        id: 0,
+        offset: null,
+      })),
+    ).toThrow(InvalidArgumentError);
+
+    expect(isStealthTransferInstruction({ StealthTransfer: null } as unknown as Instruction)).toBe(false);
+    expect(isStealthTransferInstruction({ StealthTransfer: "bad" } as unknown as Instruction)).toBe(false);
+  });
+
+  it("statementJsonFor rejects empty or non-object JSON fragments and blank confidential statementJson", () => {
+    const input = new StealthInput(new Uint8Array(32).fill(0x11));
+    const blankConfidential = new StealthInputsStatement([input], 0n, "");
+    expect(() => statementJsonFor(blankConfidential)).toThrow(CryptoBridgeError);
+
+    expect(() => statementJsonFor(new StealthOutputsStatement(""))).toThrow(InvalidArgumentError);
+    expect(() => statementJsonFor(new StealthOutputsStatement("[]"))).toThrow(InvalidArgumentError);
+    expect(() => statementJsonFor(new StealthInputsStatement([], 0n, "not-json"))).toThrow(InvalidArgumentError);
+    expect(() => statementJsonFor(null as unknown as StealthOutputsStatement)).toThrow(InvalidArgumentError);
   });
 });

@@ -7,6 +7,7 @@
 // exact error-message shape is the contract callers depend on.
 
 import { describe, expect, it } from "vitest";
+import { InvalidArgumentError } from "../errors";
 import { assertByteLength } from "./bytes";
 
 describe("assertByteLength", () => {
@@ -28,5 +29,17 @@ describe("assertByteLength", () => {
     const bytes = new Uint8Array([1, 2, 3, 4]);
     assertByteLength(bytes, 4, "abcd");
     expect(Array.from(bytes)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("rejects non-Uint8Array inputs even when their .length matches and rejects invalid expected lengths", () => {
+    expect(() => assertByteLength("a".repeat(32) as unknown as Uint8Array, 32, "pk")).toThrow(InvalidArgumentError);
+    expect(() => assertByteLength(new Array(32).fill(0) as unknown as Uint8Array, 32, "pk")).toThrow(
+      InvalidArgumentError,
+    );
+    expect(() => assertByteLength(new Uint16Array(32) as unknown as Uint8Array, 32, "pk")).toThrow(
+      InvalidArgumentError,
+    );
+    expect(() => assertByteLength(new Uint8Array(0), -1, "neg")).toThrow(InvalidArgumentError);
+    expect(() => assertByteLength(new Uint8Array(1), 1.5, "frac")).toThrow(InvalidArgumentError);
   });
 });

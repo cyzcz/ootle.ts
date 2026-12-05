@@ -2,8 +2,9 @@
 //   SPDX-License-Identifier: BSD-3-Clause
 
 import { describe, expect, it } from "vitest";
+import type { IndexerGetSubstateResponse } from "@tari-project/ootle-ts-bindings";
 import { upSubstateValue } from "./substate";
-import { CryptoBridgeError } from "../errors";
+import { CryptoBridgeError, InvalidArgumentError } from "../errors";
 import { SERVED_COMPONENT, SERVED_VAULT, encodeForTest } from "../test/encoded";
 import { iterVaultIdsInState } from "./vault-walker";
 
@@ -49,5 +50,31 @@ describe("upSubstateValue", () => {
 
   it("returns null for a down substate", () => {
     expect(upSubstateValue({ version: 1, state: { down: {} }, verified: true })).toBeNull();
+  });
+
+  it("ignores explicitly-undefined up keys on down responses and rejects malformed states", () => {
+    const downWithUndefinedUp = {
+      version: 1,
+      state: { down: {}, up: undefined },
+      verified: true,
+    } as unknown as IndexerGetSubstateResponse;
+    expect(upSubstateValue(downWithUndefinedUp)).toBeNull();
+
+    const emptyState = { version: 1, state: {}, verified: false } as unknown as IndexerGetSubstateResponse;
+    expect(() => upSubstateValue(emptyState)).toThrow(InvalidArgumentError);
+
+    const ambiguousState = {
+      version: 1,
+      state: { up: { substate: SERVED_VAULT }, down: {} },
+      verified: false,
+    } as unknown as IndexerGetSubstateResponse;
+    expect(() => upSubstateValue(ambiguousState)).toThrow(InvalidArgumentError);
+
+    const nonStringPayload = {
+      version: 1,
+      state: { up: { substate: 123 } },
+      verified: false,
+    } as unknown as IndexerGetSubstateResponse;
+    expect(() => upSubstateValue(nonStringPayload)).toThrow(InvalidArgumentError);
   });
 });
